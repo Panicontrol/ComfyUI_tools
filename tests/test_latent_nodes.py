@@ -299,3 +299,59 @@ def test_h3_latent_check_passes_or_lists_every_mismatch():
 
     with pytest.raises(ValueError, match="not a MiniMax H3 latent"):
         check({"samples": torch.zeros(1, 16, 96, 168)}, 1344, 768, 0, True, True)
+
+
+def test_h3_warmup_prepends_and_keeps_original():
+    from comfyui_tools.latent_nodes import H3LatentWarmup, audio_index, frames_for_tokens
+
+    video = torch.arange(1, 18, dtype=torch.float32).view(1, 1, 17, 1, 1).expand(1, 24, 17, 4, 6).contiguous()
+    audio = torch.arange(1, 94, dtype=torch.float32).view(1, 1, 1, 93).expand(1, 32, 2, 93).contiguous()
+    latent = {"samples": FakeNested([video, audio]), "extra": 1}  # 17 tokens = 56 frames
+
+    out, warm_frames, info, total_frames = H3LatentWarmup().warmup(latent, frames=51)
+    assert warm_frames == 51 and total_frames == 107
+    v, a = out["samples"].tensors
+    assert v.shape == (1, 24, 32, 4, 6) and frames_for_tokens(32) == 107
+    assert torch.equal(v[:, :, 15:], video)                                   # original intact at the end
+    assert torch.equal(v[:, :, :15], video[:, :, :1].repeat(1, 1, 15, 1, 1))  # freeze the first token
+    warm_steps = audio_index(51)  # 85
+    assert a.shape[-1] == 93 + warm_steps
+    assert torch.equal(a[..., warm_steps:], audio)                            # original audio intact
+    assert torch.equal(a[..., :warm_steps], audio[..., :1].repeat(1, 1, 1, warm_steps))
+    assert "107" in info and "on the 17k+5 grid" in info and out["extra"] == 1
+    assert torch.equal(latent["samples"].tensors[0], video)                   # input untouched
+
+
+def test_h3_warmup_snaps_to_17_grid():
+    from comfyui_tools.latent_nodes import H3LatentWarmup
+
+    latent = h3_latent(tokens=17)  # 56 frames
+    for asked, expected in [(56, 51), (60, 68), (1, 17), (51, 51), (17, 17), (34, 34)]:
+        _, warm_frames, _, total_frames = H3LatentWarmup().warmup(latent, frames=asked)
+        assert warm_frames == expected and total_frames == 56 + expected
+
+
+def test_h3_warmup_extends_noise_mask():
+    from comfyui_tools.latent_nodes import H3LatentWarmup
+
+    video = torch.arange(1, 18, dtype=torch.float32).view(1, 1, 17, 1, 1).expand(1, 24, 17, 4, 6).contiguous()
+    mask_v = torch.arange(1, 18, dtype=torch.float32).view(1, 1, 17, 1, 1).expand(1, 1, 17, 4, 6).contiguous()
+    mask_a = torch.ones(1, 32, 2, 93)
+    latent = {"samples": FakeNested([video, torch.zeros(1, 32, 2, 93)]),
+              "noise_mask": FakeNested([mask_v, mask_a])}
+
+    out, _, _, _ = H3LatentWarmup().warmup(latent, frames=51)
+    mv, ma = out["noise_mask"].tensors
+    assert mv.shape == (1, 1, 32, 4, 6)
+    assert torch.equal(mv[:, :, 15:], mask_v)                                   # original mask intact
+    assert torch.equal(mv[:, :, :15], mask_v[:, :, :1].repeat(1, 1, 15, 1, 1))  # freeze first mask token
+    assert ma.shape == (1, 32, 2, 178)
+    assert torch.equal(ma[..., 85:], mask_a)                                    # original audio mask intact
+    assert float(ma[..., :85].abs().max()) == 0.0                               # warmup audio mask is zeros
+
+
+def test_h3_warmup_rejects_non_h3():
+    from comfyui_tools.latent_nodes import H3LatentWarmup
+
+    with pytest.raises(ValueError, match="must be a MiniMax H3 video\\+audio latent"):
+        H3LatentWarmup().warmup({"samples": torch.zeros(1, 24, 17, 4, 6)}, frames=51)

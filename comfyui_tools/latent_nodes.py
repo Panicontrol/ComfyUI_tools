@@ -1255,6 +1255,74 @@ class H3LatentResize:
         return (out, w, h)
 
 
+class H3LatentWarmup:
+    """Prepend warmup frames to a MiniMax H3 latent, keeping the original clip intact at the end.
+
+    H3 settles better after a few sacrificial frames to warm up on. This node
+    prepends ``frames`` (snapped to a multiple of 17) by freezing the first
+    frame, so the network generates something throwaway before the real clip;
+    trim the warmup off afterwards. A multiple of 17 frames is exactly 5 latent
+    tokens, which keeps the original tokens bit-identical and their VAE decode
+    alignment, and keeps the clip on H3's 17k+5 grid. The audio part and a
+    noise_mask are extended to match. Outputs the latent, how many frames were
+    prepended (warmup_frames, for trimming), an info line and the total frame
+    count after warmup (frame_count), to feed the next node's length.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("LATENT",),
+                "frames": ("INT", {"default": 17, "min": 17, "max": 100000, "step": 17,
+                                   "tooltip": "Frames to prepend, snapped to a multiple of 17; the original "
+                                              "clip stays bit-identical at the end."}),
+            },
+        }
+
+    RETURN_TYPES = ("LATENT", "INT", "STRING", "INT")
+    RETURN_NAMES = ("latent", "warmup_frames", "info", "frame_count")
+    FUNCTION = "warmup"
+    CATEGORY = f"{CATEGORY}/latent"
+    DESCRIPTION = "Prepend warmup frames (freeze the first frame) to a MiniMax H3 latent; the original stays intact at the end."
+
+    def warmup(self, latent, frames=17):
+        samples, video, audio = h3_av_parts(latent, "latent")
+        tokens = video.shape[2]
+        groups = max(1, int(round(frames / H3_CLIP)))
+        warm_frames, warm_tokens = groups * H3_CLIP, groups * 5
+
+        warm_video = video[:, :, :1].repeat(1, 1, warm_tokens, 1, 1)
+        new_video = torch.cat([warm_video, video], dim=2).contiguous()
+        warm_steps = audio_index(warm_frames)
+        warm_audio = audio[..., :1].repeat(1, 1, 1, warm_steps)
+        new_audio = torch.cat([warm_audio, audio], dim=-1).contiguous()
+
+        out = dict(latent)
+        out["samples"] = type(samples)([new_video, new_audio, *samples.tensors[2:]])
+
+        mask = latent.get("noise_mask")
+        out.pop("noise_mask", None)
+        if is_nested(mask) and mask.tensors[0].ndim == 5 and mask.tensors[0].shape[2:] == video.shape[2:]:
+            m0 = mask.tensors[0]
+            parts = [torch.cat([m0[:, :, :1].repeat(1, 1, warm_tokens, 1, 1), m0], dim=2).contiguous()]
+            for r in mask.tensors[1:]:
+                warm_r = torch.zeros(r.shape[:-1] + (warm_steps,), dtype=r.dtype, device=r.device)
+                parts.append(torch.cat([warm_r, r], dim=-1).contiguous())
+            out["noise_mask"] = type(mask)(parts)
+        elif mask is not None:
+            logging.warning("[H3 Latent Warmup] noise_mask of an unexpected shape was dropped")
+
+        frames_in = frames_for_tokens(tokens)
+        frames_out = frames_for_tokens(tokens + warm_tokens)
+        grid = "on the 17k+5 grid" if (frames_out - 5) % H3_CLIP == 0 else "NOT on the 17k+5 grid"
+        info = (f"prepended {warm_frames} frames ({warm_tokens} tokens, freeze first frame); "
+                f"{frames_in} -> {frames_out} frames ({frames_out / 24:.2f} s @24), {grid}; "
+                f"original kept intact at the end")
+        logging.info("[H3 Latent Warmup] %s", info)
+        return (out, warm_frames, info, frames_out)
+
+
 NODE_CLASS_MAPPINGS = {
     "ToolsSaveLatentTo": SaveLatentTo,
     "ToolsLoadLatentFrom": LoadLatentFrom,
@@ -1267,6 +1335,7 @@ NODE_CLASS_MAPPINGS = {
     "ToolsLatentInfo": LatentInfo,
     "ToolsH3LatentCheck": H3LatentCheck,
     "ToolsH3LatentResize": H3LatentResize,
+    "ToolsH3LatentWarmup": H3LatentWarmup,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -1281,4 +1350,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ToolsLatentInfo": "Latent Info (tools)",
     "ToolsH3LatentCheck": "H3 Latent Check (tools)",
     "ToolsH3LatentResize": "H3 Latent Resize (tools)",
+    "ToolsH3LatentWarmup": "H3 Latent Warmup (tools)",
 }
