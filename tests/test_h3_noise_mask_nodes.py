@@ -4,7 +4,8 @@ import re
 import pytest
 import torch
 
-from comfyui_tools.h3_noise_mask import (MiniMaxH3NoiseMask, DIM, GREEN, GREEN_ALPHA, frame_sources,
+import comfyui_tools
+from comfyui_tools.h3_noise_mask_nodes import (MiniMaxH3NoiseMask, DIM, GREEN, GREEN_ALPHA, frame_sources,
                                          token_spans)
 from comfyui_tools.latent_nodes import frames_for_tokens
 
@@ -36,7 +37,20 @@ def empty(frames=FRAMES):
 
 
 def run(mask, latent=None, **kwargs):
-    return MiniMaxH3NoiseMask().apply(latent or video_latent(), mask, **kwargs)
+    """Through the registry, as ComfyUI calls it: the registered class, its FUNCTION."""
+    node = comfyui_tools.NODE_CLASS_MAPPINGS["ToolsMiniMaxH3NoiseMask"]
+    return getattr(node(), node.FUNCTION)(latent or video_latent(), mask, **kwargs)
+
+
+def test_registered():
+    assert comfyui_tools.NODE_CLASS_MAPPINGS["ToolsMiniMaxH3NoiseMask"] is MiniMaxH3NoiseMask
+    assert comfyui_tools.NODE_DISPLAY_NAME_MAPPINGS["ToolsMiniMaxH3NoiseMask"] == "MiniMax H3 Noise Mask"
+    inputs = MiniMaxH3NoiseMask.INPUT_TYPES()
+    assert list(inputs["required"]) == ["latent", "mask", "threshold", "binarize", "spatial_mode", "coverage",
+                                        "temporal_mode", "grow_cells", "grow_frames", "feather_cells",
+                                        "length_mismatch", "audio_mask", "invert"]
+    assert list(inputs["optional"]) == ["image", "preview_grid"]
+    assert MiniMaxH3NoiseMask.RETURN_NAMES == ("latent", "mask_preview", "info", "preview")
 
 
 def sampler_resize(mask, shape):
