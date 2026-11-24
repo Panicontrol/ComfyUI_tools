@@ -542,6 +542,55 @@ class ExtendSequence:
         return (out_images, out_masks, len(indices), ",".join(str(i) for i in indices))
 
 
+class ImageFlip:
+    """Flip every frame of an image batch: left to right, top to bottom, or both.
+
+    The picture is mirrored, the frame order is not -- playing a sequence
+    backwards in time is Extend Sequence's ``mirror``. ``both`` is the same as
+    turning the frame by 180 degrees. Flipping twice gives the input back
+    exactly: no pixel is resampled.
+    """
+
+    DIRECTIONS = {"horizontal": (2,), "vertical": (1,), "both": (1, 2)}   # dims of [B, H, W, C] / [B, H, W]
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "direction": (list(cls.DIRECTIONS), {
+                    "default": "horizontal",
+                    "tooltip": "horizontal: left <-> right (a mirror image).  vertical: top <-> bottom.  "
+                               "both: turned by 180 degrees.",
+                }),
+            },
+            "optional": {
+                "masks": ("MASK", {"tooltip": "Flipped the same way as the images."}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "MASK")
+    RETURN_NAMES = ("images", "masks")
+    FUNCTION = "flip"
+    CATEGORY = f"{CATEGORY}/image"
+    DESCRIPTION = ("Flip (mirror) every frame of an image batch horizontally, vertically or both; "
+                   "the frame order stays as it is.")
+
+    def flip(self, images, direction, masks=None):
+        if direction not in self.DIRECTIONS:
+            raise ValueError(f"unknown direction {direction!r}: use one of {', '.join(self.DIRECTIONS)}")
+        dims = self.DIRECTIONS[direction]
+
+        if masks is None:
+            masks = torch.zeros(
+                (images.shape[0], images.shape[1], images.shape[2]), dtype=torch.float32, device=images.device
+            )
+        elif masks.ndim == 2:  # a single [H, W] mask
+            masks = masks.unsqueeze(0)
+
+        return (torch.flip(images, dims), torch.flip(masks, dims))
+
+
 class RestoreSequenceLength:
     """Cut a generated batch back to the length of the sequence it came from.
 
@@ -1161,6 +1210,7 @@ NODE_CLASS_MAPPINGS = {
     "ToolsImageInfo": ImageInfo,
     "ToolsLoadImageSequence": LoadImageSequence,
     "ToolsExtendSequence": ExtendSequence,
+    "ToolsImageFlip": ImageFlip,
     "ToolsRestoreSequenceLength": RestoreSequenceLength,
     "ToolsSaveImageSequence": SaveImageSequence,
 }
@@ -1171,6 +1221,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ToolsImageInfo": "Image Info (tools)",
     "ToolsLoadImageSequence": "Load Image Sequence (tools)",
     "ToolsExtendSequence": "Extend Sequence (tools)",
+    "ToolsImageFlip": "Image Flip (tools)",
     "ToolsRestoreSequenceLength": "Restore Sequence Length (tools)",
     "ToolsSaveImageSequence": "Save Image Sequence (tools)",
 }
