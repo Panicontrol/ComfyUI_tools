@@ -939,7 +939,7 @@ class SaveImageSequence:
                     "tooltip": "Render name: gives depth_v004.mp4 and depth_v004/depth_v004.01001.png.",
                 }),
                 "number_version": ("INT", {
-                    "default": 1, "min": 0, "max": 999, "step": 1,
+                    "default": 1, "min": 0, "max": 9999, "step": 1,
                     "control_after_generate": "increment",
                 }),
                 "start_frame_index": ("INT", {"default": 1001, "min": 0, "max": 10000000, "step": 1}),
